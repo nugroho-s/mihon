@@ -15,4 +15,12 @@ open class ReaderPage(
     /** Set by a viewer before the download; filled during [Page.State.DownloadImage]. */
     @Volatile
     var downloadStream: DownloadStream? = null
+
+    /** Original untranslated stream saved while a translated image is active on [stream]. */
+    @Volatile
+    var originalStream: (() -> InputStream)? = null
+
+    /** True while [stream] points to an AI-translated image rather than the source page. */
+    @Volatile
+    var isTranslated: Boolean = false
 }

@@ -32,6 +32,10 @@ import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.saver.Image
 import eu.kanade.tachiyomi.data.saver.ImageSaver
 import eu.kanade.tachiyomi.data.saver.Location
+import eu.kanade.tachiyomi.data.translation.ToriiTranslateClient
+import eu.kanade.tachiyomi.data.translation.ToriiTranslateException
+import eu.kanade.tachiyomi.data.translation.ToriiTranslationOptions
+import eu.kanade.tachiyomi.data.translation.TranslationCache
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -62,6 +66,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
@@ -76,6 +81,7 @@ import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihon.core.metro.AppCoroutineScope
 import mihon.data.cache.ChapterCache
+import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.toggle
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
@@ -91,8 +97,10 @@ import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.i18n.MR
 import tachiyomi.source.local.image.LocalCoverManager
 import tachiyomi.source.local.isLocal
+import java.io.File
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -127,6 +135,8 @@ class ReaderViewModel(
     private val coverCache: CoverCache,
     private val chapterCache: ChapterCache,
     private val downloadCache: DownloadCache,
+    private val toriiTranslateClient: ToriiTranslateClient,
+    private val translationCache: TranslationCache,
 ) : ViewModel() {
 
     @AssistedFactory
@@ -297,6 +307,11 @@ class ReaderViewModel(
     private var incognitoMode: Boolean = false
     private val downloadAheadAmount = downloadPreferences.autoDownloadWhileReading.get()
 
+    private var translationJob: Job? = null
+
+    @Volatile
+    private var userCancelledTranslation: Boolean = false
+
     init {
         // To save state
         state.map { it.viewerChapters?.currChapter }
@@ -310,6 +325,21 @@ class ReaderViewModel(
                     currentChapter.requestedPage = currentChapter.chapter.lastPageRead
                 }
                 chapterId = currentChapter.chapter.id
+            }
+            .launchIn(viewModelScope)
+
+        readerPreferences.translationTargetLang.changes()
+            .drop(1)
+            .onEach {
+                if (readerPreferences.translationEnabled.get()) {
+                    val refreshed = buildList {
+                        addAll(restoreLoadedChapters())
+                        getCurrentChapter()?.let { addAll(applyCachedTranslations(it)) }
+                    }.distinct()
+                    if (refreshed.isNotEmpty()) {
+                        eventChannel.trySend(Event.RefreshPages(refreshed))
+                    }
+                }
             }
             .launchIn(viewModelScope)
 
@@ -382,6 +412,9 @@ class ReaderViewModel(
         chapter: ReaderChapter,
     ): ViewerChapters {
         loader.loadChapter(chapter)
+        if (readerPreferences.translationEnabled.get()) {
+            applyCachedTranslations(chapter)
+        }
 
         val chapterPos = chapterList.indexOf(chapter)
         val newChapters = ViewerChapters(
@@ -516,6 +549,9 @@ class ReaderViewModel(
         try {
             logcat { "Preloading ${chapter.chapter.url}" }
             loader.loadChapter(chapter)
+            if (readerPreferences.translationEnabled.get()) {
+                applyCachedTranslations(chapter)
+            }
         } catch (e: Throwable) {
             if (e is CancellationException) {
                 throw e
@@ -928,8 +964,437 @@ class ReaderViewModel(
         mutableState.update { it.copy(dialog = Dialog.Settings) }
     }
 
+    fun openTranslationSettingsDialog(pendingAction: PendingTranslationAction = PendingTranslationAction.NONE) {
+        mutableState.update { it.copy(dialog = Dialog.TranslationSettings(pendingAction)) }
+    }
+
     fun closeDialog() {
         mutableState.update { it.copy(dialog = null) }
+    }
+
+    fun toggleAiTranslation() {
+        val enabling = !readerPreferences.translationEnabled.get()
+        if (enabling) {
+            readerPreferences.translationEnabled.set(true)
+            val refreshed = getCurrentChapter()?.let(::applyCachedTranslations).orEmpty()
+            if (refreshed.isNotEmpty()) {
+                eventChannel.trySend(Event.RefreshPages(refreshed))
+            }
+            if (readerPreferences.translationApiKey.get().isBlank()) {
+                openTranslationSettingsDialog(PendingTranslationAction.NONE)
+            } else {
+                eventChannel.trySend(Event.AiTranslationToggled(enabled = true))
+            }
+        } else {
+            cancelTranslation()
+            readerPreferences.translationEnabled.set(false)
+            val refreshed = restoreLoadedChapters()
+            if (refreshed.isNotEmpty()) {
+                eventChannel.trySend(Event.RefreshPages(refreshed))
+            }
+            eventChannel.trySend(Event.AiTranslationToggled(enabled = false))
+        }
+    }
+
+    fun saveTranslationSettings(
+        apiKey: String,
+        targetLang: String,
+        model: String,
+        font: String,
+        textAlign: String,
+    ) {
+        val pendingAction = (state.value.dialog as? Dialog.TranslationSettings)?.pendingAction
+            ?: PendingTranslationAction.NONE
+        val trimmedKey = apiKey.trim()
+        readerPreferences.translationApiKey.set(trimmedKey)
+        readerPreferences.translationTargetLang.set(targetLang)
+        readerPreferences.translationModel.set(model)
+        readerPreferences.translationFont.set(font)
+        readerPreferences.translationTextAlign.set(textAlign)
+        closeDialog()
+
+        if (trimmedKey.isNotBlank()) {
+            when (pendingAction) {
+                PendingTranslationAction.PAGE -> translateCurrentPage()
+                PendingTranslationAction.CHAPTER -> translateCurrentChapter()
+                PendingTranslationAction.NONE -> {}
+            }
+        }
+    }
+
+    fun translateCurrentPage() {
+        if (translationJob?.isActive == true) return
+        val apiKey = readerPreferences.translationApiKey.get().trim()
+        if (apiKey.isEmpty()) {
+            openTranslationSettingsDialog(PendingTranslationAction.PAGE)
+            return
+        }
+
+        val chapter = getCurrentChapter()
+        val pageIndex = state.value.currentPage - 1
+        val page = chapter?.pages?.getOrNull(pageIndex)
+        if (chapter == null || page == null) {
+            val options = currentTranslationOptions()
+            mutableState.update {
+                it.copy(
+                    dialog = Dialog.TranslationResult(
+                        TranslationSummary(
+                            scope = TranslationScope.SinglePage(state.value.currentPage.coerceAtLeast(1)),
+                            translatedPages = 0,
+                            failedPages = 1,
+                            targetLang = options.targetLang,
+                            model = options.translator,
+                            errorMessage = context.stringResource(MR.strings.translation_error_no_page),
+                        ),
+                    ),
+                )
+            }
+            return
+        }
+
+        if (!readerPreferences.translationEnabled.get()) {
+            readerPreferences.translationEnabled.set(true)
+        }
+
+        val options = currentTranslationOptions()
+        userCancelledTranslation = false
+        translationJob = viewModelScope.launch {
+            mutableState.update {
+                it.copy(
+                    translationProgress = TranslationProgress(
+                        scope = TranslationScope.SinglePage(page.number),
+                        currentPageNumber = page.number,
+                        completedPages = 0,
+                        totalPages = 1,
+                    ),
+                )
+            }
+            try {
+                val imageBytes = loadOriginalPageBytes(page)
+                val result = toriiTranslateClient.translateImage(
+                    apiKey = apiKey,
+                    imageBytes = imageBytes,
+                    options = options,
+                )
+                val cachedFile = withContext(Dispatchers.IO) {
+                    translationCache.putTranslatedImage(
+                        chapterId = chapter.chapter.id,
+                        pageIndex = page.index,
+                        targetLang = options.targetLang,
+                        imageBytes = result.imageBytes,
+                    )
+                }
+                if (readerPreferences.translationEnabled.get()) {
+                    applyTranslatedFile(page, cachedFile)
+                    eventChannel.send(Event.RefreshPages(listOf(page)))
+                }
+                mutableState.update {
+                    it.copy(
+                        dialog = Dialog.TranslationResult(
+                            TranslationSummary(
+                                scope = TranslationScope.SinglePage(page.number),
+                                translatedPages = 1,
+                                creditsUsed = result.creditsUsed,
+                                creditsRemaining = result.creditsRemaining,
+                                stackSurcharge = result.stackSurcharge,
+                                targetLang = options.targetLang,
+                                model = options.translator,
+                            ),
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (!userCancelledTranslation) throw e
+            } catch (e: Throwable) {
+                logcat(LogPriority.ERROR, e) { "Page translation failed" }
+                mutableState.update {
+                    it.copy(
+                        dialog = Dialog.TranslationResult(
+                            TranslationSummary(
+                                scope = TranslationScope.SinglePage(page.number),
+                                translatedPages = 0,
+                                failedPages = 1,
+                                targetLang = options.targetLang,
+                                model = options.translator,
+                                errorMessage = e.message ?: e.javaClass.simpleName,
+                            ),
+                        ),
+                    )
+                }
+            } finally {
+                mutableState.update { it.copy(translationProgress = null) }
+            }
+        }
+    }
+
+    fun translateCurrentChapter() {
+        if (translationJob?.isActive == true) return
+        val apiKey = readerPreferences.translationApiKey.get().trim()
+        if (apiKey.isEmpty()) {
+            openTranslationSettingsDialog(PendingTranslationAction.CHAPTER)
+            return
+        }
+
+        val chapter = getCurrentChapter()
+        val pages = chapter?.pages
+        val options = currentTranslationOptions()
+        if (chapter == null || pages.isNullOrEmpty()) {
+            mutableState.update {
+                it.copy(
+                    dialog = Dialog.TranslationResult(
+                        TranslationSummary(
+                            scope = TranslationScope.Chapter(0),
+                            translatedPages = 0,
+                            targetLang = options.targetLang,
+                            model = options.translator,
+                            errorMessage = context.stringResource(MR.strings.translation_error_no_pages),
+                        ),
+                    ),
+                )
+            }
+            return
+        }
+
+        if (!readerPreferences.translationEnabled.get()) {
+            readerPreferences.translationEnabled.set(true)
+        }
+
+        val chapterId = chapter.chapter.id
+        val totalPages = pages.size
+        userCancelledTranslation = false
+        translationJob = viewModelScope.launch {
+            var translatedCount = 0
+            var skippedCachedCount = 0
+            var failedCount = 0
+            var creditsUsedKnown = false
+            var totalCreditsUsed = 0.0
+            var totalStackSurcharge = 0.0
+            var lastRemainingCredits: Double? = null
+            var lastError: String? = null
+            var rollingContext: String? = null
+
+            mutableState.update {
+                it.copy(
+                    translationProgress = TranslationProgress(
+                        scope = TranslationScope.Chapter(totalPages),
+                        currentPageNumber = 1,
+                        completedPages = 0,
+                        totalPages = totalPages,
+                    ),
+                )
+            }
+
+            try {
+                lastRemainingCredits = toriiTranslateClient.fetchCredits(apiKey)
+
+                for ((index, page) in pages.withIndex()) {
+                    mutableState.update {
+                        it.copy(
+                            translationProgress = TranslationProgress(
+                                scope = TranslationScope.Chapter(totalPages),
+                                currentPageNumber = page.number,
+                                completedPages = index,
+                                totalPages = totalPages,
+                                creditsUsedSoFar = totalCreditsUsed.takeIf { creditsUsedKnown },
+                            ),
+                        )
+                    }
+
+                    val existingCached = translationCache.getTranslatedFile(
+                        chapterId = chapterId,
+                        pageIndex = page.index,
+                        targetLang = options.targetLang,
+                    )
+                    if (existingCached != null) {
+                        if (readerPreferences.translationEnabled.get() && applyTranslatedFile(page, existingCached)) {
+                            eventChannel.send(Event.RefreshPages(listOf(page)))
+                        }
+                        skippedCachedCount++
+                        continue
+                    }
+
+                    try {
+                        val imageBytes = loadOriginalPageBytes(page)
+                        val result = toriiTranslateClient.translateImage(
+                            apiKey = apiKey,
+                            imageBytes = imageBytes,
+                            options = options,
+                            context = rollingContext,
+                            knownCreditsBefore = lastRemainingCredits,
+                        )
+                        val cachedFile = withContext(Dispatchers.IO) {
+                            translationCache.putTranslatedImage(
+                                chapterId = chapterId,
+                                pageIndex = page.index,
+                                targetLang = options.targetLang,
+                                imageBytes = result.imageBytes,
+                            )
+                        }
+                        if (readerPreferences.translationEnabled.get()) {
+                            applyTranslatedFile(page, cachedFile)
+                            eventChannel.send(Event.RefreshPages(listOf(page)))
+                        }
+
+                        translatedCount++
+                        if (result.creditsUsed != null) {
+                            creditsUsedKnown = true
+                            totalCreditsUsed += result.creditsUsed
+                        }
+                        if (result.stackSurcharge != null && result.stackSurcharge > 0.0) {
+                            totalStackSurcharge += result.stackSurcharge
+                        }
+                        if (result.creditsRemaining != null) {
+                            lastRemainingCredits = result.creditsRemaining
+                        }
+                        if (!result.context.isNullOrBlank()) {
+                            rollingContext = result.context
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: ToriiTranslateException) {
+                        logcat(LogPriority.ERROR, e) { "Chapter translation error on page ${page.number}" }
+                        failedCount++
+                        lastError = e.message
+                        if (e.isFatalForBatch) {
+                            break
+                        }
+                    } catch (e: Throwable) {
+                        logcat(LogPriority.ERROR, e) { "Chapter translation error on page ${page.number}" }
+                        failedCount++
+                        lastError = e.message ?: e.javaClass.simpleName
+                    }
+                }
+
+                val creditsUsed = when {
+                    creditsUsedKnown -> totalCreditsUsed
+                    translatedCount == 0 -> 0.0
+                    else -> null
+                }
+                mutableState.update {
+                    it.copy(
+                        dialog = Dialog.TranslationResult(
+                            TranslationSummary(
+                                scope = TranslationScope.Chapter(totalPages),
+                                translatedPages = translatedCount,
+                                skippedCachedPages = skippedCachedCount,
+                                failedPages = failedCount,
+                                creditsUsed = creditsUsed,
+                                creditsRemaining = lastRemainingCredits,
+                                stackSurcharge = totalStackSurcharge.takeIf { s -> s > 0.0 },
+                                targetLang = options.targetLang,
+                                model = options.translator,
+                                errorMessage = lastError,
+                            ),
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (!userCancelledTranslation) throw e
+                if (translatedCount > 0 || skippedCachedCount > 0 || failedCount > 0) {
+                    mutableState.update {
+                        it.copy(
+                            dialog = Dialog.TranslationResult(
+                                TranslationSummary(
+                                    scope = TranslationScope.Chapter(totalPages),
+                                    translatedPages = translatedCount,
+                                    skippedCachedPages = skippedCachedCount,
+                                    failedPages = failedCount,
+                                    creditsUsed = totalCreditsUsed.takeIf { creditsUsedKnown },
+                                    creditsRemaining = lastRemainingCredits,
+                                    stackSurcharge = totalStackSurcharge.takeIf { s -> s > 0.0 },
+                                    targetLang = options.targetLang,
+                                    model = options.translator,
+                                    cancelled = true,
+                                    errorMessage = lastError,
+                                ),
+                            ),
+                        )
+                    }
+                }
+            } finally {
+                mutableState.update { it.copy(translationProgress = null) }
+            }
+        }
+    }
+
+    fun cancelTranslation() {
+        if (translationJob?.isActive == true) {
+            userCancelledTranslation = true
+            translationJob?.cancel()
+        }
+    }
+
+    private fun currentTranslationOptions(): ToriiTranslationOptions {
+        return ToriiTranslationOptions(
+            targetLang = readerPreferences.translationTargetLang.get(),
+            translator = readerPreferences.translationModel.get(),
+            font = readerPreferences.translationFont.get(),
+            textAlign = readerPreferences.translationTextAlign.get(),
+        )
+    }
+
+    private fun applyTranslatedFile(page: ReaderPage, file: File): Boolean {
+        if (!page.isTranslated) {
+            page.originalStream = page.stream
+            page.isTranslated = true
+        }
+        page.stream = { file.inputStream() }
+        page.status = Page.State.Ready
+        return true
+    }
+
+    private fun restoreOriginalPage(page: ReaderPage): Boolean {
+        if (!page.isTranslated) return false
+        page.isTranslated = false
+        val original = page.originalStream
+        page.originalStream = null
+        if (original != null) {
+            page.stream = original
+            page.status = Page.State.Ready
+        } else {
+            page.stream = null
+            page.status = Page.State.Queue
+        }
+        return true
+    }
+
+    private fun applyCachedTranslations(chapter: ReaderChapter): List<ReaderPage> {
+        val pages = chapter.pages ?: return emptyList()
+        val targetLang = readerPreferences.translationTargetLang.get()
+        val chapterId = chapter.chapter.id
+        return pages.filter { page ->
+            val file = translationCache.getTranslatedFile(chapterId, page.index, targetLang)
+            file != null && applyTranslatedFile(page, file)
+        }
+    }
+
+    private fun restoreLoadedChapters(): List<ReaderPage> {
+        val chapters = state.value.viewerChapters ?: return emptyList()
+        return listOfNotNull(chapters.prevChapter, chapters.currChapter, chapters.nextChapter)
+            .flatMap { it.pages.orEmpty() }
+            .filter(::restoreOriginalPage)
+    }
+
+    private suspend fun loadOriginalPageBytes(page: ReaderPage): ByteArray {
+        if (page.isTranslated && page.originalStream == null) {
+            restoreOriginalPage(page)
+        }
+        if (page.status != Page.State.Ready || (page.originalStream ?: page.stream) == null) {
+            val pageLoader = page.chapter.pageLoader ?: throw IllegalStateException(
+                context.stringResource(MR.strings.translation_error_page_load, page.number),
+            )
+            pageLoader.loadPage(page)
+            val finalState = page.statusFlow.first { it == Page.State.Ready || it is Page.State.Error }
+            if (finalState is Page.State.Error) {
+                throw finalState.error
+            }
+        }
+        val streamProvider = page.originalStream ?: page.stream ?: throw IllegalStateException(
+            context.stringResource(MR.strings.translation_error_page_load, page.number),
+        )
+        return withContext(Dispatchers.IO) {
+            streamProvider().use { it.readBytes() }
+        }
     }
 
     /**
@@ -1096,6 +1561,7 @@ class ReaderViewModel(
         val currentPage: Int = -1,
         val dialog: Dialog? = null,
         val menuVisible: Boolean = false,
+        val translationProgress: TranslationProgress? = null,
     ) {
         val currentChapter: ReaderChapter?
             get() = viewerChapters?.currChapter
@@ -1109,6 +1575,10 @@ class ReaderViewModel(
         data object ReadingModeSelect : Dialog
         data object OrientationModeSelect : Dialog
         data class PageActions(val page: ReaderPage) : Dialog
+        data class TranslationSettings(
+            val pendingAction: PendingTranslationAction = PendingTranslationAction.NONE,
+        ) : Dialog
+        data class TranslationResult(val summary: TranslationSummary) : Dialog
     }
 
     sealed interface Event {
@@ -1120,6 +1590,8 @@ class ReaderViewModel(
         data class SavedImage(val result: SaveImageResult) : Event
         data class ShareImage(val uri: Uri, val page: ReaderPage) : Event
         data class CopyImage(val uri: Uri) : Event
+        data class RefreshPages(val pages: List<ReaderPage>) : Event
+        data class AiTranslationToggled(val enabled: Boolean) : Event
     }
 }
 

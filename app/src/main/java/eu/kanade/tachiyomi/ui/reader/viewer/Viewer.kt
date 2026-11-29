@@ -45,6 +45,11 @@ interface Viewer {
      * Moves backward through the pages.
      */
     fun moveBackward()
+
+    /**
+     * Reloads the displayed images for [pages] whose streams changed (e.g. after translation).
+     */
+    fun refreshPages(pages: Collection<ReaderPage>) {}
 }
 
 /**

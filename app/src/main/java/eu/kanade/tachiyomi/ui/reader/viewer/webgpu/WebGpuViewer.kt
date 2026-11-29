@@ -1876,6 +1876,45 @@ open class WebGpuViewer(
         moveToPage(getSpreadAnchor(getPage(page)))
     }
 
+    override fun refreshPages(pages: Collection<ReaderPage>) {
+        if (pages.isEmpty()) return
+        var anyRefreshed = false
+        synchronized(lock) {
+            for (page in pages) {
+                val key = PageKey.Reader(page.chapter.chapter.id, page.index)
+                val existing = pageCache[key] as? ViewerReaderPage ?: continue
+                anyRefreshed = true
+                decodeQueue.remove(existing)
+                loadJobs.remove(key)?.cancel()
+                watchJobs.remove(key)?.cancel()
+                existing.spreadPage?.let(::cleanupImage)
+                cleanupImage(existing.imagePage)
+
+                for (cached in pageCache.values) {
+                    val reader = cached as? ViewerReaderPage ?: continue
+                    val spread = reader.spreadPage ?: continue
+                    if (spread.left === existing.imagePage || spread.right === existing.imagePage) {
+                        reader.spreadPage = null
+                        cleanupImage(spread)
+                    }
+                }
+
+                val replacement = ViewerReaderPage(page)
+                pageCache[key] = replacement
+                if (currentPage === existing) {
+                    currentPage = replacement
+                }
+                queueForDecode(
+                    replacement,
+                    prioritize = currentPage?.let { pageKey(it) == key } ?: false,
+                )
+            }
+        }
+        if (anyRefreshed) {
+            viewerState.invalidate()
+        }
+    }
+
     private fun moveToPage(newPage: ViewerPage) {
         val previousPage = currentPage
         // Before preloadPages below trims the cache - see [pinnedFromPage].

@@ -18,6 +18,11 @@ fun ReaderTopBar(
     navigateUp: () -> Unit,
     bookmarked: Boolean,
     onToggleBookmarked: () -> Unit,
+    translationEnabled: Boolean,
+    onToggleTranslation: () -> Unit,
+    onTranslatePage: () -> Unit,
+    onTranslateChapter: () -> Unit,
+    onOpenTranslationSettings: () -> Unit,
     onOpenInWebView: (() -> Unit)?,
     onOpenInBrowser: (() -> Unit)?,
     onShare: (() -> Unit)?,
@@ -49,6 +54,38 @@ fun ReaderTopBar(
                             onClick = onToggleBookmarked,
                         ),
                     )
+                    add(
+                        AppBar.OverflowAction(
+                            title = stringResource(
+                                if (translationEnabled) {
+                                    MR.strings.action_disable_ai_translation
+                                } else {
+                                    MR.strings.action_enable_ai_translation
+                                },
+                            ),
+                            onClick = onToggleTranslation,
+                        ),
+                    )
+                    if (translationEnabled) {
+                        add(
+                            AppBar.OverflowAction(
+                                title = stringResource(MR.strings.action_translate_page),
+                                onClick = onTranslatePage,
+                            ),
+                        )
+                        add(
+                            AppBar.OverflowAction(
+                                title = stringResource(MR.strings.action_translate_chapter),
+                                onClick = onTranslateChapter,
+                            ),
+                        )
+                        add(
+                            AppBar.OverflowAction(
+                                title = stringResource(MR.strings.action_ai_translation_settings),
+                                onClick = onOpenTranslationSettings,
+                            ),
+                        )
+                    }
                     onOpenInWebView?.let {
                         add(
                             AppBar.OverflowAction(

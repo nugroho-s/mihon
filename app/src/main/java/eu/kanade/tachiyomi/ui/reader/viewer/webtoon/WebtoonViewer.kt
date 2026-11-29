@@ -259,6 +259,16 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         }
     }
 
+    override fun refreshPages(pages: Collection<ReaderPage>) {
+        if (pages.isEmpty()) return
+        val pageSet = pages.toSet()
+        adapter.items.forEachIndexed { index, item ->
+            if (item is ReaderPage && item in pageSet) {
+                adapter.notifyItemChanged(index)
+            }
+        }
+    }
+
     /**
      * Notifies adapter of changes around the current page to trigger a relayout in the recycler.
      * Used when an image configuration is changed.
