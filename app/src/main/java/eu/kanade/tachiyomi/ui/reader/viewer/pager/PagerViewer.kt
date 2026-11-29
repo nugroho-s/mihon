@@ -252,6 +252,19 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
 
     override fun moveBackward() = if (isReversed) moveRight() else moveLeft()
 
+    override fun refreshPages(pages: Collection<ReaderPage>) {
+        if (pages.isEmpty()) return
+        if (simplePaged.dualPageSplit) {
+            refreshAdapter()
+            return
+        }
+        val pageSet = pages.toSet()
+        pager.children
+            .filterIsInstance<PagerPageHolder>()
+            .filter { it.item in pageSet }
+            .forEach { it.reloadImage() }
+    }
+
     /**
      * Moves to the page at the right.
      */

@@ -63,7 +63,12 @@ internal class HttpPageLoader(
         val imageUrl = page.imageUrl
 
         // Check if the image has been deleted
-        if (page.status == Page.State.Ready && imageUrl != null && !chapterCache.isImageInCache(imageUrl)) {
+        if (
+            !page.isTranslated &&
+            page.status == Page.State.Ready &&
+            imageUrl != null &&
+            !chapterCache.isImageInCache(imageUrl)
+        ) {
             page.status = Page.State.Queue
         }
 

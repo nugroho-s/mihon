@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import eu.kanade.presentation.more.settings.Preference
+import eu.kanade.tachiyomi.data.translation.ToriiTranslationOptions
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
@@ -73,6 +74,7 @@ data object SettingsReaderScreen : SearchableSettings {
             getWebtoonGroup(readerPreferences = readerPref),
             getNavigationGroup(readerPreferences = readerPref),
             getActionsGroup(readerPreferences = readerPref),
+            getTranslationGroup(readerPreferences = readerPref),
         )
     }
 
@@ -429,6 +431,45 @@ data object SettingsReaderScreen : SearchableSettings {
                     preference = readerPreferences.folderPerManga,
                     title = stringResource(MR.strings.pref_create_folder_per_manga),
                     subtitle = stringResource(MR.strings.pref_create_folder_per_manga_summary),
+                ),
+            ),
+        )
+    }
+
+    @Composable
+    private fun getTranslationGroup(readerPreferences: ReaderPreferences): Preference.PreferenceGroup {
+        val apiKey by readerPreferences.translationApiKey.collectAsState()
+        return Preference.PreferenceGroup(
+            title = stringResource(MR.strings.pref_category_ai_translation),
+            preferenceItems = listOf(
+                Preference.PreferenceItem.EditTextPreference(
+                    preference = readerPreferences.translationApiKey,
+                    title = stringResource(MR.strings.pref_translation_api_key),
+                    subtitle = if (apiKey.isBlank()) {
+                        stringResource(MR.strings.translation_api_key_not_set)
+                    } else {
+                        stringResource(MR.strings.translation_api_key_configured)
+                    },
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = readerPreferences.translationTargetLang,
+                    entries = ToriiTranslationOptions.LANGUAGES.toMap(),
+                    title = stringResource(MR.strings.pref_translation_target_language),
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = readerPreferences.translationModel,
+                    entries = ToriiTranslationOptions.MODELS.toMap(),
+                    title = stringResource(MR.strings.pref_translation_model),
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = readerPreferences.translationFont,
+                    entries = ToriiTranslationOptions.FONTS.toMap(),
+                    title = stringResource(MR.strings.pref_translation_font),
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = readerPreferences.translationTextAlign,
+                    entries = ToriiTranslationOptions.TEXT_ALIGNS.toMap(),
+                    title = stringResource(MR.strings.pref_translation_text_align),
                 ),
             ),
         )

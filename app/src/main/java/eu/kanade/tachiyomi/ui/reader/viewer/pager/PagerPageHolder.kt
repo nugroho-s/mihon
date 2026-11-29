@@ -60,6 +60,14 @@ class PagerPageHolder(
     }
 
     /**
+     * Reloads the current page image from [page]'s stream when it has been replaced.
+     */
+    fun reloadImage() {
+        loadJob?.cancel()
+        loadJob = scope.launch { loadPageAndProcessStatus() }
+    }
+
+    /**
      * Called when this view is detached from the window. Unsubscribes any active subscription.
      */
     @SuppressLint("ClickableViewAccessibility")

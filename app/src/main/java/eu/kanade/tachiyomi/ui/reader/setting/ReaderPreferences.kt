@@ -6,6 +6,7 @@ import dev.icerock.moko.resources.StringResource
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import eu.kanade.tachiyomi.data.translation.ToriiTranslationOptions
 import eu.kanade.tachiyomi.ui.reader.viewer.webgpu.WebGpuShader
 import eu.kanade.tachiyomi.ui.reader.viewer.webgpu.WebGpuShaders
 import tachiyomi.core.common.preference.Preference
@@ -261,6 +262,40 @@ class ReaderPreferences(
         emptyList(),
         WebGpuShaders::serialize,
         WebGpuShaders::deserialize,
+    )
+
+    // endregion
+
+    // region Translation
+
+    val translationEnabled: Preference<Boolean> = preferenceStore.getBoolean(
+        "pref_reader_ai_translation_enabled",
+        false,
+    )
+
+    val translationApiKey: Preference<String> = preferenceStore.getString(
+        "pref_reader_ai_translation_api_key",
+        "",
+    )
+
+    val translationTargetLang: Preference<String> = preferenceStore.getString(
+        "pref_reader_ai_translation_target_lang",
+        ToriiTranslationOptions.DEFAULT_TARGET_LANG,
+    )
+
+    val translationModel: Preference<String> = preferenceStore.getString(
+        "pref_reader_ai_translation_model",
+        ToriiTranslationOptions.DEFAULT_MODEL,
+    )
+
+    val translationFont: Preference<String> = preferenceStore.getString(
+        "pref_reader_ai_translation_font",
+        ToriiTranslationOptions.DEFAULT_FONT,
+    )
+
+    val translationTextAlign: Preference<String> = preferenceStore.getString(
+        "pref_reader_ai_translation_text_align",
+        ToriiTranslationOptions.DEFAULT_TEXT_ALIGN,
     )
 
     // endregion

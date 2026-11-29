@@ -73,6 +73,9 @@ import eu.kanade.presentation.reader.ReaderNavigationOverlayState
 import eu.kanade.presentation.reader.ReaderPageActionsDialog
 import eu.kanade.presentation.reader.ReaderPageIndicator
 import eu.kanade.presentation.reader.ReadingModeSelectDialog
+import eu.kanade.presentation.reader.TranslationProgressDialog
+import eu.kanade.presentation.reader.TranslationResultDialog
+import eu.kanade.presentation.reader.TranslationSettingsDialog
 import eu.kanade.presentation.reader.appbars.ReaderAppBars
 import eu.kanade.presentation.reader.components.ChapterNavigatorType
 import eu.kanade.presentation.reader.settings.ReaderSettingsDialog
@@ -279,8 +282,15 @@ class ReaderActivity : BaseActivity() {
                 )
             }
 
+            state.translationProgress?.let { progress ->
+                TranslationProgressDialog(
+                    progress = progress,
+                    onCancel = viewModel::cancelTranslation,
+                )
+            }
+
             val onDismissRequest = viewModel::closeDialog
-            when (state.dialog) {
+            when (val dialog = state.dialog) {
                 is ReaderViewModel.Dialog.Settings -> {
                     ReaderSettingsDialog(
                         onDismissRequest = onDismissRequest,
@@ -317,6 +327,23 @@ class ReaderActivity : BaseActivity() {
                         onSetAsCover = viewModel::setAsCover,
                         onShare = viewModel::shareImage,
                         onSave = viewModel::saveImage,
+                    )
+                }
+                is ReaderViewModel.Dialog.TranslationSettings -> {
+                    TranslationSettingsDialog(
+                        initialApiKey = readerPreferences.translationApiKey.get(),
+                        initialTargetLang = readerPreferences.translationTargetLang.get(),
+                        initialModel = readerPreferences.translationModel.get(),
+                        initialFont = readerPreferences.translationFont.get(),
+                        initialTextAlign = readerPreferences.translationTextAlign.get(),
+                        onSave = viewModel::saveTranslationSettings,
+                        onDismissRequest = onDismissRequest,
+                    )
+                }
+                is ReaderViewModel.Dialog.TranslationResult -> {
+                    TranslationResultDialog(
+                        summary = dialog.summary,
+                        onDismissRequest = onDismissRequest,
                     )
                 }
                 null -> {}
@@ -386,6 +413,19 @@ class ReaderActivity : BaseActivity() {
                     }
                     is ReaderViewModel.Event.SetCoverResult -> {
                         onSetAsCoverResult(event.result)
+                    }
+                    is ReaderViewModel.Event.RefreshPages -> {
+                        viewer?.refreshPages(event.pages)
+                    }
+                    is ReaderViewModel.Event.AiTranslationToggled -> {
+                        menuToggleToast?.cancel()
+                        menuToggleToast = toast(
+                            if (event.enabled) {
+                                MR.strings.ai_translation_enabled_toast
+                            } else {
+                                MR.strings.ai_translation_disabled_toast
+                            },
+                        )
                     }
                 }
             }
@@ -553,6 +593,7 @@ class ReaderActivity : BaseActivity() {
         val verticalNavigator = verticalNavigatorModes.contains(readingMode)
         val verticalNavigatorOnLeft by readerPreferences.verticalNavigatorOnLeft.collectAsState()
         val verticalNavigatorHeight by readerPreferences.verticalNavigatorHeight.collectAsState()
+        val translationEnabled by readerPreferences.translationEnabled.collectAsState()
 
         ReaderAppBars(
             visible = state.menuVisible,
@@ -563,6 +604,11 @@ class ReaderActivity : BaseActivity() {
             onClickTopAppBar = ::openMangaScreen,
             bookmarked = state.bookmarked,
             onToggleBookmarked = viewModel::toggleChapterBookmark,
+            translationEnabled = translationEnabled,
+            onToggleTranslation = viewModel::toggleAiTranslation,
+            onTranslatePage = viewModel::translateCurrentPage,
+            onTranslateChapter = viewModel::translateCurrentChapter,
+            onOpenTranslationSettings = { viewModel.openTranslationSettingsDialog() },
             onOpenInWebView = ::openChapterInWebView.takeIf { isHttpSource },
             onOpenInBrowser = ::openChapterInBrowser.takeIf { isHttpSource },
             onShare = ::shareChapter.takeIf { isHttpSource },
