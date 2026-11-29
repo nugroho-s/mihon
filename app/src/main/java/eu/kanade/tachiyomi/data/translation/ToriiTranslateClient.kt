@@ -139,7 +139,9 @@ class ToriiTranslateClient(
         val headerCredits = response.header("credits")?.toDoubleOrNull()
         val headerCreditsUsed = (response.header("credits-used") ?: response.header("x-credits-used"))
             ?.toDoubleOrNull()
-        val contentType = response.header("Content-Type").orEmpty().lowercase()
+        val contentType = (response.header("Content-Type") ?: response.body.contentType()?.toString())
+            .orEmpty()
+            .lowercase()
 
         if (!response.isSuccessful || successHeader?.equals("false", ignoreCase = true) == true) {
             val rawError = runCatching { response.body.string() }.getOrNull().orEmpty()
